@@ -4,6 +4,7 @@
 /pkg/
 /tmp/
 .env
+.env.run
 /coverage
 /spec/examples.txt
 /rails_app/tmp
