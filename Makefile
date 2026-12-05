@@ -1,3 +1,8 @@
+# Orchestrated runs write .env.run (gitignored) into worktrees: compose project name and ports.
+# It does not exist in normal checkouts, so nothing changes there.
+-include .env.run
+export $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' .env.run 2>/dev/null)
+
 .PHONY: build bundle setup bash bash_test test rspec rubocop down clean ps
 
 APP_NAME=engine
