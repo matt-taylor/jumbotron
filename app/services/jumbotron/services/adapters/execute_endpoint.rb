@@ -19,6 +19,7 @@ module Jumbotron
 
           begin
             context.sync_input = operation.transform(provider_result.output, observed_at: observed_at)
+            report_skipped_games(context.sync_input)
           rescue Jumbotron::Adapters::TransformError => e
             context.fail!(
               application_error: Jumbotron::Errors::Adapters::NormalizationFailedError.new(
@@ -29,6 +30,20 @@ module Jumbotron
         end
 
         private
+
+        # One error-level log line per skipped game. The update itself still
+        # succeeds for every other game, so this line is the only signal.
+        def report_skipped_games(sync_input)
+          return unless sync_input.respond_to?(:skipped_games)
+
+          sync_input.skipped_games.each do |skipped|
+            ids = skipped.provider_identities.map { |ref| "#{ref.provider}:#{ref.namespace}:#{ref.id}" }.join(", ")
+            log_error(
+              "jumbotron.sync.game_skipped adapter=#{adapter.adapter_id} endpoint=#{endpoint} " \
+              "game=[#{ids}] reason=#{skipped.reason}"
+            )
+          end
+        end
 
         def fail_acquisition!(provider_result)
           error = provider_result.error

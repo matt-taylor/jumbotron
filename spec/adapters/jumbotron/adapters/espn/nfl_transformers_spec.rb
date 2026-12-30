@@ -77,10 +77,31 @@ RSpec.describe "Jumbotron::Adapters::Espn::NflHelpers transformers" do
       end
     end
 
+    context "when an end-of-period status is overlaid" do
+      let(:board) { acquire_scoreboard(espn_scoreboard_with_status("status_end_period.json")) }
+
+      subject(:game) { described_class.call(board, observed_at: observed_at).games.first }
+
+      it "is a game in play at the end of that quarter" do
+        expect(game.lifecycle).to eq("in_progress")
+        expect(game.progress.state).to eq("active")
+        expect(game.progress.segment).to have_attributes(kind: "quarter", number: 3)
+        expect(game.progress.clock).to have_attributes(seconds: 0, display: "0:00")
+      end
+
+      it "does not record a result" do
+        expect(game.participants.map(&:result)).to all(be_nil)
+      end
+    end
+
     context "when an intermission status is overlaid" do
       let(:board) { acquire_scoreboard(espn_scoreboard_with_status("status_halftime.json")) }
 
       subject(:progress) { described_class.call(board, observed_at: observed_at).games.first.progress }
+
+      it "is a game in play" do
+        expect(described_class.call(board, observed_at: observed_at).games.first.lifecycle).to eq("in_progress")
+      end
 
       it "maps to quarter 2 without a clock" do
         expect(progress.state).to eq("intermission")
@@ -102,7 +123,30 @@ RSpec.describe "Jumbotron::Adapters::Espn::NflHelpers transformers" do
     it "fails on unknown ESPN status" do
       expect do
         Jumbotron::Adapters::Espn::NflHelpers::Lifecycle.call("STATUS_WEIRD")
-      end.to raise_error(Jumbotron::Adapters::TransformError, /unsupported ESPN status/)
+      end.to raise_error(Jumbotron::Adapters::UnknownStatusError, /unsupported ESPN status: "STATUS_WEIRD"/)
+    end
+
+    context "when one game on the scoreboard has an unknown status" do
+      let(:board) { acquire_scoreboard(espn_scoreboard_with_statuses(0 => espn_unknown_status)) }
+
+      subject(:input) { described_class.call(board, observed_at: observed_at) }
+
+      it "leaves that game out and keeps every other game" do
+        event_ids = input.games.map { |game| game.provider_identities.find { |ref| ref.namespace == "event" }.id }
+
+        expect(input.games.size).to eq(15)
+        expect(event_ids).not_to include("401772510")
+        expect(event_ids).to include("401772714")
+      end
+
+      it "names the skipped game and the status" do
+        skipped = input.skipped_games
+
+        expect(skipped.size).to eq(1)
+        expect(skipped.first.provider_identities.map { |ref| [ref.namespace, ref.id] })
+          .to contain_exactly(%w[event 401772510], %w[competition 401772510])
+        expect(skipped.first.reason).to include("STATUS_NEVER_SEEN_BEFORE")
+      end
     end
 
     context "when mapping participant nicknames from scoreboard teams" do

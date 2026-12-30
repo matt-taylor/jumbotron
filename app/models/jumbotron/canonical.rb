@@ -64,7 +64,15 @@ module Jumbotron
       end
     end
 
-    SyncInput = Data.define(:observed_at, :games, :teams)
+    # A game the adapter left out of a sync because it could not read it
+    # (today: a provider status with no mapping). Nothing is written for it.
+    SkippedGame = Data.define(:provider_identities, :reason)
+
+    SyncInput = Data.define(:observed_at, :games, :teams, :skipped_games) do
+      def initialize(skipped_games: [], **members)
+        super
+      end
+    end
 
     LineObservationInput = Data.define(
       :bookmaker_identity,
