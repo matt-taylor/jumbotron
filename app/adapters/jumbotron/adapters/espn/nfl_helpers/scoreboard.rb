@@ -9,12 +9,34 @@ module Jumbotron
         class Scoreboard
           def self.call(board, observed_at:)
             events = board.respond_to?(:events) ? board.events : Array(board)
+            games = []
+            skipped = []
+            events.each do |event|
+              games << transform_event(event)
+            rescue UnknownStatusError => e
+              skipped << skipped_game_for(event, e)
+            end
+
             Canonical::SyncInput.new(
               observed_at: observed_at,
-              games: events.map { |event| transform_event(event) },
-              teams: []
+              games: games,
+              teams: [],
+              skipped_games: skipped
             )
           end
+
+          # An unknown status says nothing we can trust about the game, so the
+          # game is left exactly as it is: not written, not locked, not finished.
+          def self.skipped_game_for(event, error)
+            competition = event.competitions&.first
+            identities = [["event", event.id], ["competition", competition&.id]].filter_map do |namespace, id|
+              next if id.blank?
+
+              Canonical::ProviderIdentityRef.new(provider: "espn", namespace: namespace, id: id.to_s)
+            end
+            Canonical::SkippedGame.new(provider_identities: identities, reason: error.message)
+          end
+          private_class_method :skipped_game_for
 
           def self.transform_event(event)
             competition = event.competitions&.first

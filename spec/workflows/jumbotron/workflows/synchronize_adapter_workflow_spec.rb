@@ -104,6 +104,90 @@ RSpec.describe Jumbotron::Workflows::SynchronizeAdapterWorkflow do
     expect(Jumbotron::Game.count).to be > 0
   end
 
+  context "when one game in the update has an unknown ESPN status" do
+    include Jumbotron::SpecSupport::EspnScoreboardOverlay
+
+    # Two games are in the third quarter. In the next update ESPN sends a status
+    # we do not know for the first one (with a new score, and claiming the game
+    # is over), and the second one has finished normally.
+    def sync!(body, at:)
+      seed_transport!(body)
+      described_class.call(
+        adapter: Jumbotron::Adapters::Espn::Nfl,
+        endpoint: :scoreboard,
+        league_id: league.id,
+        observed_at: at,
+        acquisition: { dates: 2025, season_type: 2, week: 1 }
+      )
+    end
+
+    def game_for(event_id)
+      Jumbotron::ProviderIdentity.find_by!(
+        provider: "espn", object_namespace: "event", provider_id: event_id, target_type: "Jumbotron::Game"
+      ).target
+    end
+
+    def snapshot(game)
+      game.reload
+      {
+        game: game.attributes,
+        participants: game.game_participants.order(:id).map(&:attributes)
+      }
+    end
+
+    let(:later) { observed_at + 30.minutes }
+    let(:unknown_body) do
+      payload = JSON.parse(espn_scoreboard_with_statuses(0 => espn_unknown_status))
+      payload["events"][0]["competitions"][0]["competitors"].each { |competitor| competitor["score"] = "99" }
+      payload.to_json
+    end
+
+    before do
+      sync!(
+        espn_scoreboard_with_statuses(0 => "status_in_progress_q3.json", 1 => "status_in_progress_q3.json"),
+        at: observed_at
+      )
+      allow(CommandTower::Events).to receive(:publish).and_call_original
+    end
+
+    it "leaves the unknown game exactly as it was: not finished, not rescored, not touched" do
+      before_update = snapshot(game_for("401772510"))
+      expect(before_update[:game]["lifecycle"]).to eq("in_progress")
+
+      result = sync!(unknown_body, at: later)
+
+      expect(result).to be_success
+      expect(snapshot(game_for("401772510"))).to eq(before_update)
+    end
+
+    it "still updates every other game in the same update" do
+      result = sync!(unknown_body, at: later)
+
+      expect(result).to be_success
+      expect(result.payload[:games].size).to eq(15)
+      other = game_for("401772714")
+      expect(other.lifecycle).to eq("completed")
+      expect(other.observed_at).to eq(later)
+      expect(Jumbotron::Game.where(observed_at: later).count).to eq(15)
+    end
+
+    it "reports the skipped game" do
+      sync!(unknown_body, at: later)
+
+      expect(CommandTower::Events).to have_received(:publish).with(
+        hash_including(
+          category: :log,
+          name: :error,
+          payload: {
+            message: a_string_including(
+              "jumbotron.sync.game_skipped", "espn:event:401772510", "STATUS_NEVER_SEEN_BEFORE"
+            )
+          }
+        )
+      ).once
+    end
+  end
+
   it "creates games, participants, identities, freshness, and observation history on first sync" do
     result = apply_via_workflow!(sync_input)
 
